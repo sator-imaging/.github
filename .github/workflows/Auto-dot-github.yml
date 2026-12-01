@@ -94,12 +94,14 @@ jobs:
 
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           sparse-checkout: |
             ${{ env.TARGET_DIR }}
           sparse-checkout-cone-mode: true
 
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           repository: ${{ env.CENTRAL_REPO }}
           path: ${{ env.WORKDIR }}
           sparse-checkout: |
@@ -303,6 +305,8 @@ jobs:
       ## Don't use 'sparse-checkout' here.
       ## --> csproj mode targets all of text files.
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Main
         run: |

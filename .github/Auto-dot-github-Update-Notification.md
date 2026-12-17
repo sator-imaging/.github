@@ -19,7 +19,6 @@ on:
       - edited
       - closed
       - reopened
-      - synchronize
   # NOTE: draft release won't trigger any 'release' event.
   #       For workaround, use dispatch event to invoke auto-bump action
   workflow_dispatch:

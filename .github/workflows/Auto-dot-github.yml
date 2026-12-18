@@ -3,6 +3,10 @@ name: '[Auto] Repo Gardening'
 on:
   schedule:
     - cron: "0 23 * * *"
+  push:
+    branches:
+      - main
+      - master
   pull_request:  # PR labeler
     types:
       - opened
@@ -41,6 +45,9 @@ on:
           NOTE: Always apply plain text replacement to entire codebase
                 that is not XML-aware, not schema-aware.
                 Carefully review PR.
+
+# Declare default permissions as read only.
+permissions: read-all
 
 #jobs:
 #  main:
@@ -544,3 +551,153 @@ jobs:
               exit 1
             fi
           fi
+
+  scorecard-analysis:
+    runs-on: ubuntu-latest
+    # Run only on pushes to main/master or the scheduled scan.
+    if: github.event_name == 'schedule' || (github.event_name == 'push' && (github.ref_name == 'main' || github.ref_name == 'master'))
+    permissions:
+      # Needed to upload the results to code-scanning dashboard.
+      security-events: write
+      # Needed to publish results and get a badge (see publish_results below).
+      # id-token: write
+      # Uncomment the permissions below if installing in a private repository.
+      contents: read
+      actions: read
+
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - uses: ossf/scorecard-action@f49aabe0b5af0936a0987cfb85d86b75731b0186 # v2.4.1
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          # (Optional) "write" PAT token. Uncomment the `repo_token` line below if:
+          # - you want to enable the Branch-Protection check on a *public* repository, or
+          # - you are installing Scorecard on a *private repository*
+          # To create the PAT, follow the steps in https://github.com/ossf/scorecard-action?tab=readme-ov-file#authentication-with-fine-grained-pat-optional.
+          # repo_token: ${{ secrets.SCORECARD_TOKEN }}
+
+          # Public repositories:
+          #   - Publish results to OpenSSF REST API for easy access by consumers
+          #   - Allows the repository to include the Scorecard badge.
+          #   - See https://github.com/ossf/scorecard-action#publishing-results.
+          # For private repositories:
+          #   - `publish_results` will always be set to `false`, regardless
+          #     of the value entered here.
+          # Publish results only from the default branch.
+          publish_results: ${{ github.event.repository.default_branch == github.ref_name }}
+
+          # (Optional) Uncomment file_mode if you have a .gitattributes with files marked export-ignore
+          # file_mode: git
+
+      # Upload the results as artifacts (optional). Commenting out will disable uploads of run results in SARIF
+      # format to the repository Actions tab.
+      - uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
+        with:
+          name: SARIF file
+          path: results.sarif
+          retention-days: 5
+
+      # Upload the results to GitHub's code scanning dashboard (optional).
+      # Commenting out will disable upload of results to your repo's Code Scanning dashboard
+      - uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: results.sarif
+
+  osv-scanner-pr:
+    if: github.event_name == 'pull_request' && github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Checkout target branch
+        run: |
+          git checkout "$GITHUB_BASE_REF"
+
+      - name: Restore .NET dependencies for target branch
+        run: |
+          if find . -type f \( -name '*.sln' -o -name '*.slnx' -o -name '*.csproj' \) -not -path './.git/*' -print -quit | grep -q .; then
+            dotnet restore -p:RestorePackagesWithLockFile=true
+          fi
+
+      - name: Scan target branch
+        id: scan-old
+        uses: google/osv-scanner-action/osv-scanner-action@f8f3fb0a2618b9b5c1a9f333f6134262c1b39821 # v2.8.0
+        env:
+          GOTOOLCHAIN: auto
+        continue-on-error: true
+        with:
+          scan-args: |-
+            --format=json
+            --output=old-results.json
+            -r
+            ./
+
+      - name: Checkout pull request
+        run: |
+          git clean -fdx
+          git checkout -f "$GITHUB_SHA"
+
+      - name: Restore .NET dependencies for pull request
+        run: |
+          if find . -type f \( -name '*.sln' -o -name '*.slnx' -o -name '*.csproj' \) -not -path './.git/*' -print -quit | grep -q .; then
+            dotnet restore -p:RestorePackagesWithLockFile=true
+          fi
+
+      - name: Scan pull request
+        id: scan-new
+        uses: google/osv-scanner-action/osv-scanner-action@f8f3fb0a2618b9b5c1a9f333f6134262c1b39821 # v2.8.0
+        env:
+          GOTOOLCHAIN: auto
+        continue-on-error: true
+        with:
+          scan-args: |-
+            --format=json
+            --output=new-results.json
+            -r
+            ./
+
+      - name: Check that both scans completed
+        if: ${{ steps.scan-old.outcome == 'failure' || steps.scan-new.outcome == 'failure' }}
+        env:
+          OLD_OUTCOME: ${{ steps.scan-old.outcome }}
+          NEW_OUTCOME: ${{ steps.scan-new.outcome }}
+        run: |
+          status=0
+          if [ "$OLD_OUTCOME" = "failure" ] && [ ! -s old-results.json ]; then
+            echo "::error::OSV-Scanner failed on the target branch without writing old-results.json."
+            status=1
+          fi
+          if [ "$NEW_OUTCOME" = "failure" ] && [ ! -s new-results.json ]; then
+            echo "::error::OSV-Scanner failed on the pull request without writing new-results.json."
+            status=1
+          fi
+          if [ "$status" -ne 0 ]; then
+            echo "::error::A scan did not complete, so the results cannot be compared."
+          fi
+          exit "$status"
+
+      - name: Report new vulnerabilities
+        uses: google/osv-scanner-action/osv-reporter-action@f8f3fb0a2618b9b5c1a9f333f6134262c1b39821 # v2.8.0
+        with:
+          scan-args: |-
+            --output=results.sarif
+            --old=old-results.json
+            --new=new-results.json
+            --gh-annotations=true
+            --fail-on-vuln=true
+
+      - name: Upload OSV-Scanner results to code scanning
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: results.sarif

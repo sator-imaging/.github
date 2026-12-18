@@ -9,6 +9,10 @@ name: '[Auto] Repo Gardening'
 on:
   schedule:
     - cron: "0 23 * * *"
+  push:
+    branches:
+      - main
+      - master
   pull_request:  # PR labeler
     types:
       - opened
@@ -48,6 +52,9 @@ on:
                 that is not XML-aware, not schema-aware.
                 Carefully review PR.
 
+# Declare default permissions as read only.
+permissions: read-all
+
 jobs:
   main:
     uses: sator-imaging/.github/.github/workflows/Auto-dot-github.yml@main
@@ -56,6 +63,7 @@ jobs:
       pull-requests: write
       contents: write  # Sync .github | Auto bump
       issues: write    # PR labeler
+      security-events: write  # Scorecard and OSV-Scanner SARIF uploads
     with:
       auto-bump: ${{ inputs.auto-bump }}
 

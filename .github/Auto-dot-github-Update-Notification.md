@@ -63,7 +63,7 @@ jobs:
       pull-requests: write
       contents: write  # Sync .github | Auto bump
       issues: write    # PR labeler
-      security-events: write  # Scorecard SARIF upload
+      security-events: write  # Scorecard and OSV-Scanner SARIF uploads
     with:
       auto-bump: ${{ inputs.auto-bump }}
 
